@@ -89,7 +89,7 @@ Deployment is split across Vercel for the frontend and Railway for the backend. 
 
 ## Backend Bootstrap
 
-The backend starts in [`backend/app/main.py`](/Users/sarthakpandey/persona/backend/app/main.py) using a FastAPI lifespan hook.
+The backend starts in [`backend/app/main.py`](../backend/app/main.py) using a FastAPI lifespan hook.
 
 Key startup behavior:
 
@@ -118,23 +118,42 @@ The frontend is a client-side chat shell that behaves like a terminal console, b
 
 Important pieces:
 
-- [`frontend/src/app/page.tsx`](/Users/sarthakpandey/persona/frontend/src/app/page.tsx) composes the page layout, animated background, header, chat window, and calendar controls
-- [`usePersona`](/Users/sarthakpandey/persona/frontend/src/hooks/usePersona.ts) fetches persona metadata with retry backoff
-- [`useChat`](/Users/sarthakpandey/persona/frontend/src/hooks/useChat.ts) manages conversation state and streaming lifecycle
-- [`useCalendar`](/Users/sarthakpandey/persona/frontend/src/hooks/useCalendar.ts) supports direct calendar operations
-- [`ChatWindow`](/Users/sarthakpandey/persona/frontend/src/components/ChatWindow.tsx) renders message bubbles and typing state
-- [`MessageBubble`](/Users/sarthakpandey/persona/frontend/src/components/MessageBubble.tsx) renders markdown, sources, and calendar UI
-- [`CalendarWidget`](/Users/sarthakpandey/persona/frontend/src/components/CalendarWidget.tsx) lets the user pick a slot and book directly
+- [`frontend/src/app/page.tsx`](../frontend/src/app/page.tsx) composes the page layout, animated background, header, chat window, and calendar controls
+- [`usePersona`](../frontend/src/hooks/usePersona.ts) fetches persona metadata with retry backoff
+- [`useChat`](../frontend/src/hooks/useChat.ts) manages conversation state and streaming lifecycle
+- [`useCalendar`](../frontend/src/hooks/useCalendar.ts) supports direct calendar operations
+- [`ChatWindow`](../frontend/src/components/ChatWindow.tsx) renders message bubbles and typing state
+- [`MessageBubble`](../frontend/src/components/MessageBubble.tsx) renders markdown, sources, and calendar UI
+- [`CalendarWidget`](../frontend/src/components/CalendarWidget.tsx) lets the user pick a slot and book directly
 
 The chat hook first attempts the streaming endpoint:
 
 1. `POST /api/chat/stream`
 2. Parse newline-delimited JSON events
 3. Append streamed tokens into the assistant bubble
-4. Finalize the message when the `done` event arrives
-5. Fall back to `POST /api/chat` if streaming fails or stalls
+4. Finalize the message and release the response reader as soon as the `done` event arrives
+5. Fall back to `POST /api/chat` if streaming fails before there is any visible answer text
+6. Preserve and label partial text when the stream is interrupted after a token is visible. Future requests omit that incomplete assistant turn.
 
-This means the UI gets low perceived latency without giving up a deterministic fallback path.
+### Stream completion and recovery
+
+```mermaid
+stateDiagram-v2
+    [*] --> WaitingForText: open NDJSON stream
+    WaitingForText --> ReceivingText: visible token
+    WaitingForText --> Complete: done with final answer
+    WaitingForText --> Fallback: timeout or error
+    ReceivingText --> ReceivingText: more tokens
+    ReceivingText --> Complete: done with final answer
+    ReceivingText --> Interrupted: timeout or error
+    Fallback --> Complete: JSON answer
+    Fallback --> Failed: request fails
+    Complete --> [*]
+    Interrupted --> [*]
+    Failed --> [*]
+```
+
+The UTF-8 decoder carries partial characters across network reads. The line buffer carries partial JSON records. A valid `done` record supplies the authoritative content, citations, and any calendar metadata. It completes the response even if the connection stays open. EOF without `done` is an interruption. The frontend tests exercise a split UTF-8 character, a final record without a trailing newline, an open connection after `done`, and both recovery paths.
 
 The frontend also uses browser timezone detection so booking requests and availability rendering stay localized to the user.
 

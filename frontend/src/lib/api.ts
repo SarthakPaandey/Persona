@@ -87,11 +87,28 @@ export async function sendChatMessage(
 function parseStreamEventLine(line: string): ChatStreamEvent | null {
   const trimmed = line.trim();
   if (!trimmed) return null;
+  let event: Record<string, unknown> | null;
   try {
-    return JSON.parse(trimmed) as ChatStreamEvent;
+    event = JSON.parse(trimmed);
   } catch {
     return null;
   }
+  if (!event || typeof event !== 'object') return null;
+
+  if (event.type === 'token' && typeof event.token === 'string') {
+    return { type: 'token', token: event.token };
+  }
+  if (event.type === 'error') {
+    return { type: 'error', error: typeof event.error === 'string' ? event.error : '' };
+  }
+  if (event.type === 'done') {
+    const response = event.response as Partial<ChatResponse> | null | undefined;
+    if (typeof response?.message !== 'string') {
+      throw new Error('Chat stream sent an invalid final response');
+    }
+    return { type: 'done', response: response as ChatResponse };
+  }
+  return null;
 }
 
 export async function streamChatMessage(
@@ -102,6 +119,7 @@ export async function streamChatMessage(
   let timeoutMessage = '';
   let sawEvent = false;
   let silenceTimer: ReturnType<typeof setTimeout> | null = null;
+  let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
 
   const clearSilenceTimer = () => {
     if (silenceTimer) {
@@ -124,6 +142,18 @@ export async function streamChatMessage(
     controller.abort();
   }, CHAT_TIMEOUT_MS);
 
+  const consumeLine = (line: string): ChatResponse | undefined => {
+    const event = parseStreamEventLine(line);
+    if (!event) return;
+    onEvent?.(event);
+    if (event.type === 'error') {
+      throw new Error(event.error || 'Streaming chat failed');
+    }
+    if (event.type === 'done') return event.response;
+    sawEvent = true;
+    armSilenceTimer();
+  };
+
   armSilenceTimer();
 
   try {
@@ -143,57 +173,27 @@ export async function streamChatMessage(
       throw new Error('Streaming response body is unavailable');
     }
 
-    const reader = res.body.getReader();
+    reader = res.body.getReader();
     const decoder = new TextDecoder();
     let buffer = '';
-    let finalResponse: ChatResponse | null = null;
 
     while (true) {
       const { value, done } = await reader.read();
-      if (done) break;
+      if (done) {
+        const finalResponse = consumeLine(buffer + decoder.decode());
+        if (finalResponse) return finalResponse;
+        throw new Error('Chat stream ended without a final response');
+      }
 
       buffer += decoder.decode(value, { stream: true });
       let newlineIndex = buffer.indexOf('\n');
       while (newlineIndex >= 0) {
-        const line = buffer.slice(0, newlineIndex);
+        const finalResponse = consumeLine(buffer.slice(0, newlineIndex));
+        if (finalResponse) return finalResponse;
         buffer = buffer.slice(newlineIndex + 1);
-
-        const event = parseStreamEventLine(line);
-        if (event) {
-          sawEvent = true;
-          armSilenceTimer();
-          onEvent?.(event);
-          if (event.type === 'done') {
-            finalResponse = event.response;
-          }
-          if (event.type === 'error') {
-            throw new Error(event.error || 'Streaming chat failed');
-          }
-        }
-
         newlineIndex = buffer.indexOf('\n');
       }
     }
-
-    const remaining = (buffer + decoder.decode()).trim();
-    if (remaining) {
-      const event = parseStreamEventLine(remaining);
-      if (event) {
-        sawEvent = true;
-        armSilenceTimer();
-        onEvent?.(event);
-        if (event.type === 'done') finalResponse = event.response;
-        if (event.type === 'error') {
-          throw new Error(event.error || 'Streaming chat failed');
-        }
-      }
-    }
-
-    if (!finalResponse) {
-      throw new Error('Chat stream ended without a final response');
-    }
-
-    return finalResponse;
   } catch (error) {
     if (controller.signal.aborted && timeoutMessage) {
       throw new Error(timeoutMessage);
@@ -202,6 +202,10 @@ export async function streamChatMessage(
   } finally {
     clearSilenceTimer();
     clearTimeout(totalTimer);
+    if (reader) {
+      void reader.cancel().catch(() => undefined);
+      reader.releaseLock();
+    }
   }
 }
 

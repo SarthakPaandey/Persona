@@ -14,6 +14,7 @@ export interface Message {
   bookingLink?: string;
   availableSlots?: TimeSlot[];
   timezone?: string;
+  interrupted?: boolean;
   timestamp: Date;
 }
 
