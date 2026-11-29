@@ -84,6 +84,11 @@ export default function MessageBubble({ message, isStreaming }: MessageBubblePro
             <ReactMarkdown>{message.content}</ReactMarkdown>
             {isStreaming && message.content?.trim() && <span className="stream-cursor" aria-hidden="true" />}
           </div>
+          {message.interrupted && (
+            <p role="status" className="mt-2 text-sm text-amber-200">
+              This answer was interrupted. Send your question again to get a complete response.
+            </p>
+          )}
 
           {(message.bookingLink || (message.availableSlots?.length ?? 0) > 0) && (
             <div className="mt-3">

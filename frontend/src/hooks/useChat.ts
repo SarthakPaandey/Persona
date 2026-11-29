@@ -45,7 +45,7 @@ export function useChat(personaName = 'this candidate') {
 
       const historyForApi: ConversationMessage[] = [
         ...messages
-          .filter((m) => m.id !== 'welcome')
+          .filter((m) => m.id !== 'welcome' && !m.interrupted)
           .map((m) => ({
             role: m.role,
             content: m.content,
@@ -94,9 +94,11 @@ export function useChat(personaName = 'this candidate') {
       setMessages((prev) => [...prev, userMessage, assistantPlaceholder]);
       setIsLoading(true);
 
+      let hasStreamedContent = false;
       try {
         const streamedResponse = await streamChatMessage(payload, (event) => {
           if (event.type !== 'token' || !event.token) return;
+          if (event.token.trim()) hasStreamedContent = true;
           setMessages((prev) =>
             prev.map((message) =>
               message.id === assistantMessageId
@@ -111,6 +113,14 @@ export function useChat(personaName = 'this candidate') {
 
         finalizeAssistant(streamedResponse);
       } catch (error) {
+        if (hasStreamedContent) {
+          setMessages((prev) =>
+            prev.map((message) =>
+              message.id === assistantMessageId ? { ...message, interrupted: true } : message
+            )
+          );
+          return;
+        }
         console.warn(
           'Streaming chat failed, falling back to non-streaming endpoint:',
           error
